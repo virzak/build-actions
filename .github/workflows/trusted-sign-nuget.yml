@@ -30,14 +30,9 @@ jobs:
       contents: read
       id-token: write
 
-    runs-on: windows-2022
+    runs-on: ubuntu-latest
 
     steps:
-    - name: Setup dotnet sign
-      run: |
-        dotnet tool install --tool-path . --prerelease 
-        dotnet tool install --global Knapcode.CertificateExtractor --version 0.1.1
-
     - name: Azure Login
       uses: azure/login@v2
       with:
@@ -49,18 +44,21 @@ jobs:
       shell: pwsh
       run: |
         $trustedsigning = Get-Content '${{ inputs.trusted-signing-file }}' | ConvertFrom-Json
-        ./sign code trusted-signing `
-        '${{ inputs.nupkg-path }}' `
-        --base-directory '${{ inputs.working-directory }}' `
-        --publisher-name '${{ inputs.publisher-name }}' `
-        --description '${{ inputs.description }}' `
-        --description-url '${{ inputs.description-url }}' `
+        $filter = Split-Path -Leaf '${{ inputs.nupkg-path }}'
+        $files = Get-ChildItem -Path '${{ inputs.working-directory }}' -Filter $filter -Recurse |
+          Select-Object -ExpandProperty FullName
+        if (-not $files) {
+          throw "No packages matched '$filter' under '${{ inputs.working-directory }}'."
+        }
+        New-Item -ItemType Directory -Force -Path certificates | Out-Null
+
+        # --trust-signing-root is required on Linux: Trusted Signing issues from a root
+        # Linux trust stores do not carry, and NuGet refuses to sign against a chain it
+        # cannot build. Without it this fails with only "Certificate chain validation failed".
+        # --export-certificate replaces the separate certificate-extraction step.
+        dotnet dnx SignUniversal.Cli@1.0.34 --yes sign @files `
+        --trust-signing-root `
+        --export-certificate certificates/signing.cer `
         --trusted-signing-endpoint $trustedsigning.Endpoint `
         --trusted-signing-account $trustedsigning.CodeSigningAccountName `
         --trusted-signing-certificate-profile $trustedsigning.CertificateProfileName
-
-    - name: Extract certificate
-      shell: pwsh
-      run: |
-        $nupkg = Get-ChildItem -Path '${{ inputs.working-directory }}' -Filter '*.nupkg' | Select-Object -First 1
-        nuget-cert-extractor --file $nupkg --output certificates --code-signing --author --leaf
